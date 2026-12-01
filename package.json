@@ -1,0 +1,16 @@
+{
+  "name": "pawstation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PAWST - Pawstation, the social world for pets. Powered by PAWTHER.",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js"
+  },
+  "engines": {
+    "node": ">=22.9"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.12.0"
+  }
+}
