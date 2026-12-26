@@ -1,12 +1,12 @@
 // Dreamfeed, Pawfile, Sniff Match, Bark Translator and Daily Quests.
-import { $, $$, actions, ago, api, avatar, burst, empty, esc, forms, loading, modal, pageHead, resizeImage, reward, state, toast, zoomies } from './core.js';
+import { $, $$, actions, ago, api, avatar, burst, debounce, empty, esc, forms, loading, modal, onceKey, onSubmit, pageHead, resizeImage, reward, state, toast, zoomies } from './core.js';
 
 const VIBES = ['cotton', 'cosmic', 'mango', 'mint'];
 const STATS = [['zoomies', '⚡ Zoomies'], ['snacks', '🍖 Snacks'], ['floof', '☁️ Floof'], ['chaos', '🌀 Chaos']];
 
 function postCard(post) {
   const art = post.image
-    ? `<img class="post-img" src="${esc(post.image)}" alt="Photo posted by ${esc(post.author.name)}" loading="lazy">`
+    ? `<img class="post-img" src="${esc(post.image)}" alt="Photo posted by ${esc(post.author.name)}"${post.imageWidth ? ` width="${Number(post.imageWidth)}" height="${Number(post.imageHeight)}"` : ''} loading="lazy" decoding="async">`
     : post.art ? `<div class="post-art vibe-${esc(post.vibe)}"><span>${esc(post.art)}</span></div>` : '';
   return `<article class="card post" data-post="${esc(post.id)}">
     <div class="post-head">${avatar(post.author, '', post.author.id)}
@@ -30,12 +30,20 @@ function postHandlers(root, reload) {
   const idOf = (node) => node.closest('[data-post]').dataset.post;
   actions(root, {
     async boop(button, event) {
-      const data = await api(`/api/posts/${idOf(button)}/boop`, { method: 'POST' });
-      button.classList.toggle('on', data.booped);
-      button.setAttribute('aria-pressed', data.booped);
-      $('[data-count]', button).textContent = data.boops;
-      if (data.booped) burst(event.clientX, event.clientY);
-      reward(data.earned);
+      const show = (booped, boops) => {
+        button.classList.toggle('on', booped);
+        button.setAttribute('aria-pressed', booped);
+        $('[data-count]', button).textContent = boops;
+      };
+      // Show the Boop straight away, then undo it if the server says no.
+      const before = [button.classList.contains('on'), Number($('[data-count]', button).textContent)];
+      show(!before[0], before[1] + (before[0] ? -1 : 1));
+      if (!before[0]) burst(event.clientX, event.clientY);
+      try {
+        const data = await api(`/api/posts/${idOf(button)}/boop`, { method: 'POST' });
+        show(data.booped, data.boops);
+        reward(data.earned);
+      } catch (error) { show(...before); throw error; }
     },
     toggleComments(button) { $('.comments', button.closest('.post')).classList.toggle('hidden'); },
     async report(button) {
@@ -69,9 +77,11 @@ export async function feed(el) {
   let tab = 'all';
   let vibe = state.me.pet.aura;
   let photo = null;
+  let postKey = onceKey();
   el.innerHTML = `${pageHead('Dreamfeed', `Hey ${esc(state.me.pet.name)}, the clouds are full of gossip today.`, '<button class="btn sun" data-a="zoom">⚡ Zoomies!</button>')}
     <div class="feed-layout"><div class="stack-lg">
-      <div class="bubbles" id="bubbles"></div>
+      <input type="search" id="petSearch" maxlength="40" placeholder="🔍 Find pets by name, breed or species" aria-label="Find pets">
+      <div class="bubbles" id="bubbles" aria-live="polite"></div>
       <form class="card composer stack" data-f="post">
         <div class="row" style="align-items:flex-start;flex-wrap:nowrap">${avatar(state.me.pet)}<textarea name="text" maxlength="500" placeholder="What's the bark today, ${esc(state.me.pet.name)}?" aria-label="Write a post"></textarea></div>
         <img id="photoPreview" class="hidden" alt="Selected photo preview" style="max-height:240px;border-radius:16px;border:3px solid var(--line)">
@@ -84,7 +94,8 @@ export async function feed(el) {
         </div>
       </form>
       <div class="pills" role="tablist">${[['all', '🌈 Fresh'], ['hot', '🔥 Most booped'], ['following', '👃 Following']].map(([k, label]) => `<button class="pill ${k === tab ? 'on' : ''}" role="tab" data-a="tab" data-k="${k}">${label}</button>`).join('')}</div>
-      <div class="stack-lg" id="posts">${loading()}</div>
+      <div class="stack-lg" id="posts">${loading('Loading posts…', 'post')}</div>
+      <button class="btn block hidden" id="morePosts" data-a="more">Show more posts</button>
     </div>
     <aside class="feed-side">
       <a class="card" href="#/emergency" style="background:var(--red);color:#fff;text-decoration:none"><h3>🚑 Pet emergency?</h3><p class="small">Get first-aid steps from Pawramedic right now.</p></a>
@@ -92,9 +103,36 @@ export async function feed(el) {
       <a class="card tint" href="#/sos" style="text-decoration:none"><h3>📢 Lost Paw SOS</h3><p class="small muted">Help bring a missing pet home.</p></a>
     </aside></div>`;
 
+  let next = null;
+  let request = 0;
+  const watcher = new IntersectionObserver((entries) => { if (entries.at(-1).isIntersecting) loadMore().catch((error) => toast(error.message, 'bad')); }, { rootMargin: '500px' });
+  const showMore = () => $('#morePosts', el).classList.toggle('hidden', !next);
   const loadPosts = async () => {
-    const { posts } = await api(`/api/feed?tab=${tab}`);
+    const mine = ++request;
+    next = null;
+    showMore();
+    const page = await api(`/api/feed?tab=${tab}`);
+    if (mine !== request) return;
+    const { posts } = page;
+    next = page.next;
+    showMore();
     $('#posts', el).innerHTML = posts.length ? posts.map(postCard).join('') : `<div class="card">${empty('🦴', 'Nothing here yet. Follow some pets or post first.')}</div>`;
+  };
+  let fetching = null;
+  const loadMore = async () => {
+    if (!next || fetching === next) return;
+    const mine = request;
+    fetching = next;
+    let page;
+    try { page = await api(`/api/feed?tab=${tab}&after=${encodeURIComponent(next)}`); } finally { fetching = null; }
+    if (mine !== request) return;
+    next = page.next;
+    const shown = new Set($$('[data-post]', $('#posts', el)).map((card) => card.dataset.post));
+    $('#posts', el).insertAdjacentHTML('beforeend', page.posts.filter((p) => !shown.has(p.id)).map(postCard).join(''));
+    showMore();
+    // Watching afresh reports the position again, in case the reader is still near the end.
+    watcher.unobserve($('#morePosts', el));
+    watcher.observe($('#morePosts', el));
   };
   const renderQuests = () => {
     const quests = state.me.quests;
@@ -106,6 +144,7 @@ export async function feed(el) {
 
   el.extraActions = {
     zoom() { zoomies(); },
+    more: loadMore,
     vibe(button) {
       vibe = button.dataset.v;
       $$('.swatch', el).forEach((s) => s.classList.toggle('on', s === button));
@@ -113,14 +152,15 @@ export async function feed(el) {
     async tab(button) {
       tab = button.dataset.k;
       $$('.pill', el).forEach((p) => p.classList.toggle('on', p === button));
-      $('#posts', el).innerHTML = loading();
+      $('#posts', el).innerHTML = loading('Loading posts…', 'post');
       await loadPosts();
     },
   };
   el.extraForms = {
     async post(values, form) {
-      const art = photo ? null : ['✨', '🌈', '🦴', '🌙', '☁️', '🍖', '🎈', '🪐'][Math.floor(Math.random() * 8)];
-      const { earned } = await api('/api/posts', { method: 'POST', body: { text: values.text, image: photo, vibe, art } });
+      const art = photo ? null : ['✨', '🌈', '🦴', '🌙', '☁️', '🍖', '🎈', '🪐'][parseInt(postKey[0], 16) % 8];
+      const { earned } = await api('/api/posts', { method: 'POST', once: postKey, body: { text: values.text, image: photo, vibe, art } });
+      postKey = onceKey();
       form.reset();
       photo = null;
       $('#photoPreview', el).classList.add('hidden');
@@ -146,8 +186,21 @@ export async function feed(el) {
   });
 
   renderQuests();
-  const [{ pets }] = await Promise.all([api('/api/pets'), loadPosts()]);
-  $('#bubbles', el).innerHTML = pets.filter((p) => p.id !== state.me.id).slice(0, 12).map((p) => `<a class="bubble" href="#/pawfile/${esc(p.id)}">${avatar(p.pet)}<span>${esc(p.pet.name.split(' ')[0])}</span></a>`).join('');
+  let search = 0;
+  const loadPets = async (q = '') => {
+    const mine = ++search;
+    const { pets } = await api(`/api/pets?q=${encodeURIComponent(q)}`);
+    if (mine !== search) return;
+    const others = pets.filter((p) => p.id !== state.me.id).slice(0, 12);
+    $('#bubbles', el).innerHTML = others.length ? others.map((p) => `<a class="bubble" href="#/pawfile/${esc(p.id)}">${avatar(p.pet)}<span>${esc(p.pet.name.split(' ')[0])}</span></a>`).join('') : '<p class="bubble-note">No pets found.</p>';
+  };
+  const findPets = debounce((q) => loadPets(q).catch((error) => toast(error.message, 'bad')));
+  $('#petSearch', el).addEventListener('input', (event) => findPets(event.target.value.trim()));
+  await Promise.all([loadPets(), loadPosts()]);
+
+  // Fetch the next page just before the reader reaches the end. The button stays as a fallback.
+  watcher.observe($('#morePosts', el));
+  return () => watcher.disconnect();
 }
 
 function socialPanel(pet, own) {
@@ -165,7 +218,7 @@ function socialPanel(pet, own) {
 
 export async function pawfile(el, id, query) {
   const targetId = id || state.me.id;
-  el.innerHTML = loading('Opening Pawfile…');
+  if (!el.dataset.bound) el.innerHTML = loading('Opening Pawfile…', 'post');
   const { pet: person, posts } = await api(`/api/pets/${encodeURIComponent(targetId)}`);
   const own = person.id === state.me.id;
   const p = person.pet;
@@ -239,13 +292,10 @@ function connectSocial(provider, label, done) {
     <div class="notice info"><span>ℹ️</span><span>Verified sign-in is off until Meta app keys are added. For now this shows your username as an unverified link.</span></div>
     <label class="field">${label} username<input name="handle" required maxlength="50" placeholder="your.username" autocomplete="off"></label>
     <button class="btn blue block" type="submit">Add link</button></form>`, (dialog, close) => {
-    $('#socialForm', dialog).addEventListener('submit', async (event) => {
-      event.preventDefault();
-      try {
-        await api('/api/me/social', { method: 'POST', body: { provider, handle: event.target.handle.value } });
-        close();
-        await done();
-      } catch (error) { toast(error.message, 'bad'); }
+    onSubmit($('#socialForm', dialog), async (data) => {
+      await api('/api/me/social', { method: 'POST', body: { provider, handle: data.get('handle') } });
+      close();
+      await done();
     });
   });
 }
@@ -270,15 +320,12 @@ function editPawfile(done) {
       aura = swatch.dataset.v;
       $$('.swatch', dialog).forEach((s) => s.classList.toggle('on', s === swatch));
     }));
-    $('#editForm', dialog).addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const v = Object.fromEntries(new FormData(event.target));
-      try {
-        await api('/api/me/pet', { method: 'PATCH', body: { name: v.name, emoji: v.emoji, species: v.species, breed: v.breed, age: v.age, mood: v.mood, bio: v.bio, aura, stats: { zoomies: v.zoomies, snacks: v.snacks, floof: v.floof, chaos: v.chaos } } });
-        close();
-        toast('Pawfile updated!');
-        await done();
-      } catch (error) { toast(error.message, 'bad'); }
+    onSubmit($('#editForm', dialog), async (data) => {
+      const v = Object.fromEntries(data);
+      await api('/api/me/pet', { method: 'PATCH', body: { name: v.name, emoji: v.emoji, species: v.species, breed: v.breed, age: v.age, mood: v.mood, bio: v.bio, aura, stats: { zoomies: v.zoomies, snacks: v.snacks, floof: v.floof, chaos: v.chaos } } });
+      close();
+      toast('Pawfile updated!');
+      await done();
     });
   });
 }

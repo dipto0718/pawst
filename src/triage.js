@@ -1,9 +1,13 @@
 // Pawramedic: instant rule-based red-flag triage, with Claude for follow-up conversation.
 // The rules always run first, so urgent guidance still appears if the AI is off or down.
-import Anthropic from '@anthropic-ai/sdk';
+import { circuitBreaker, log } from './ops.js';
 
-const client = process.env.ANTHROPIC_API_KEY ? new Anthropic({ timeout: 45_000, maxRetries: 1 }) : null;
+// The SDK is only loaded when AI is turned on, which keeps startup quick.
+const Anthropic = process.env.ANTHROPIC_API_KEY ? (await import('@anthropic-ai/sdk')).default : null;
+const client = Anthropic ? new Anthropic({ timeout: 45_000, maxRetries: 1 }) : null;
 export const aiEnabled = () => Boolean(client);
+// If the AI keeps failing, skip it for a minute so a worried owner gets the first-aid card at once.
+const breaker = circuitBreaker();
 
 const RULES = [
   {
@@ -124,6 +128,7 @@ export async function pawramedic(history, pet) {
   const result = triage(latest?.content);
   if (!latest) return { reply: rulesReply(result), triage: result, source: 'rules' };
   if (!client) return { reply: rulesReply(result), triage: result, source: 'rules' };
+  if (breaker.isOpen()) return { reply: rulesReply(result), triage: result, source: 'rules', degraded: true };
 
   const petLine = pet?.name
     ? `\n\nPet on file: ${String(pet.name).slice(0, 40)}, ${String(pet.species || 'pet').slice(0, 20)}, ${String(pet.breed || 'unknown breed').slice(0, 40)}, age ${String(pet.age || 'unknown').slice(0, 20)}.`
@@ -139,16 +144,16 @@ export async function pawramedic(history, pet) {
       system: SYSTEM + petLine,
       messages,
     });
+    breaker.success();
     if (response.stop_reason === 'refusal') return { reply: rulesReply(result), triage: result, source: 'rules' };
     const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
     if (!text) return { reply: rulesReply(result), triage: result, source: 'rules' };
     const reply = response.stop_reason === 'max_tokens' ? `${text}\n\nMy reply was cut off. If this is urgent, contact a vet now.` : text;
     return { reply, triage: result, source: 'ai' };
   } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError) console.error('[pawramedic] Invalid ANTHROPIC_API_KEY');
-    else if (error instanceof Anthropic.RateLimitError) console.error('[pawramedic] Rate limited');
-    else if (error instanceof Anthropic.APIError) console.error(`[pawramedic] API error ${error.status}: ${error.message}`);
-    else console.error('[pawramedic] Request failed:', error.message);
+    // A single odd message (other 4xx errors) says nothing about whether the service is working.
+    if (!(error.status >= 400 && error.status < 500) || [401, 403, 429].includes(error.status)) breaker.failure();
+    log('error', 'pawramedic_failed', { status: error.status, message: error instanceof Anthropic.AuthenticationError ? 'Invalid ANTHROPIC_API_KEY' : error.message });
     return { reply: rulesReply(result), triage: result, source: 'rules', degraded: true };
   }
 }
