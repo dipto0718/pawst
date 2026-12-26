@@ -1,9 +1,9 @@
 // Treat Bazaar, Paw Angels (NGOs), Lost Paw SOS and the PAWTHER console.
-import { $, $$, actions, ago, api, cartCount, empty, esc, forms, loading, locate, modal, money, pageHead, saveCart, state, toast } from './core.js';
+import { $, $$, actions, ago, api, cartCount, empty, esc, forms, loading, locate, modal, money, onceKey, onSubmit, pageHead, saveCart, state, toast } from './core.js';
 import { placeCard } from './care.js';
 
 export async function shop(el) {
-  el.innerHTML = loading('Opening the Treat Bazaar…');
+  el.innerHTML = loading('Opening the Treat Bazaar…', 'grid');
   const { products } = await api('/api/products');
   for (const id of Object.keys(state.cart)) if (!products.some((p) => p.id === id)) delete state.cart[id];
   const categories = ['All', ...new Set(products.map((p) => p.category))];
@@ -24,6 +24,7 @@ export async function shop(el) {
   };
   const openCart = () => {
     const lines = () => Object.entries(state.cart).map(([id, qty]) => ({ product: products.find((p) => p.id === id), qty })).filter((l) => l.product);
+    const once = onceKey();
     modal('Your Cart', '<div id="cartBody"></div>', (dialog, close) => {
       const draw = () => {
         const items = lines();
@@ -35,19 +36,16 @@ export async function shop(el) {
           ${discount ? `<label class="row small"><input type="checkbox" name="useTreats"> Use ${discount} Treats to save ${money(discount)}</label>` : ''}
           <label class="field">Delivery name<input name="name" required maxlength="60" autocomplete="name" value="${esc(state.me.ownerName)}"></label><label class="field">Phone<input name="phone" required maxlength="20" autocomplete="tel"></label><label class="field">Address<textarea name="address" required maxlength="240" autocomplete="street-address"></textarea></label>
           <div class="notice"><span>🧪</span><span>Test order. No payment is collected.</span></div><button class="btn pink block" type="submit">Place test order</button></form>`;
-        $('#checkout', dialog).addEventListener('submit', async (event) => {
-          event.preventDefault();
-          const values = Object.fromEntries(new FormData(event.target));
-          try {
-            const { order, me } = await api('/api/orders', { method: 'POST', body: { ...values, useTreats: Boolean(values.useTreats), items: lines().map((l) => ({ id: l.product.id, qty: l.qty })) } });
-            state.me = me;
-            state.cart = {};
-            saveCart();
-            renderHead();
-            close();
-            toast(`Order ${order.id} placed!`);
-            await renderOrders();
-          } catch (error) { toast(error.message, 'bad'); }
+        onSubmit($('#checkout', dialog), async (data) => {
+          const values = Object.fromEntries(data);
+          const { order, me } = await api('/api/orders', { method: 'POST', once, body: { ...values, useTreats: Boolean(values.useTreats), items: lines().map((l) => ({ id: l.product.id, qty: l.qty })) } });
+          state.me = me;
+          state.cart = {};
+          saveCart();
+          renderHead();
+          close();
+          toast(`Order ${order.id} placed!`);
+          await renderOrders();
         });
       };
       $('#cartBody', dialog).addEventListener('click', (event) => {
@@ -94,7 +92,7 @@ export function angels(el) {
     </div>`;
   const search = async ({ lat, lon }) => {
     const box = $('#places', el);
-    box.innerHTML = `<div style="grid-column:1/-1">${loading('Finding rescue groups…')}</div>`;
+    box.innerHTML = `<div style="grid-column:1/-1">${loading('Finding rescue groups…', 'grid')}</div>`;
     try {
       const { places } = await api(`/api/nearby?kind=ngo&lat=${lat}&lon=${lon}`);
       box.innerHTML = places.length ? places.map((p) => placeCard(p, 'ngo')).join('') : `<div class="card stack" style="grid-column:1/-1">${empty('🔎', 'No shelters are mapped near this location.')}<a class="btn block" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/animal+shelter+ngo/@${lat},${lon},11z">Search Google Maps</a></div>`;
@@ -115,14 +113,11 @@ export async function sos(el) {
   actions(el, {
     new() {
       modal('Report a missing pet', `<form class="stack" id="sosForm"><div class="form-grid"><label class="field">Pet name<input name="petName" required maxlength="40"></label><label class="field">Species<input name="species" maxlength="24" placeholder="Dog"></label><label class="field full">Last seen area<input name="area" required maxlength="100" placeholder="Neighbourhood or landmark"></label><label class="field full">Description<textarea name="details" required maxlength="300" placeholder="Colour, collar, size, temperament"></textarea></label><label class="field full">Contact shown to members<input name="contact" required maxlength="60" placeholder="Phone or email"></label></div><div class="notice"><span>⚠️</span><span>Your contact will be visible to everyone signed in. Avoid sharing your home address.</span></div><button class="btn red block" type="submit">Send SOS</button></form>`, (dialog, close) => {
-        $('#sosForm', dialog).addEventListener('submit', async (event) => {
-          event.preventDefault();
-          try {
-            await api('/api/sos', { method: 'POST', body: Object.fromEntries(new FormData(event.target)) });
-            close();
-            toast('SOS is live.');
-            await render();
-          } catch (error) { toast(error.message, 'bad'); }
+        onSubmit($('#sosForm', dialog), async (data, once) => {
+          await api('/api/sos', { method: 'POST', once, body: Object.fromEntries(data) });
+          close();
+          toast('SOS is live.');
+          await render();
         });
       });
     },
@@ -136,18 +131,23 @@ export async function sos(el) {
   await render();
 }
 
+const healthPanel = ({ performance: p, backup: b }) => `<div class="kpis">${[['Usual response', `${p.p50} ms`], ['Slowest 5% (p95)', `${p.p95} ms`], ['Requests since start', p.requests], ['Server errors', p.serverErrors]].map(([k, v]) => `<div class="kpi"><b>${esc(v)}</b><span class="small muted">${k}</span></div>`).join('')}</div>
+  <section class="card stack"><div class="row between"><h2>Backups</h2><button class="btn sm lime" data-a="backup">Back up now</button></div><p class="small muted">${b ? `Last backup ${esc(ago(b.at))} · ${Math.max(1, Math.round(b.bytes / 1024))} KB · ${Number(b.count)} kept` : 'No backups yet.'}</p></section>
+  <section class="card table-wrap"><h2>Slowest requests</h2><table><thead><tr><th>Request</th><th>Count</th><th>p95</th></tr></thead><tbody>${p.slowest.map((r) => `<tr><td>${esc(r.route)}${r.external ? ' <span class="chip info">Outside service</span>' : ''}</td><td>${Number(r.count)}</td><td>${Number(r.p95)} ms</td></tr>`).join('')}</tbody></table></section>`;
+
 export async function pawther(el) {
   if (state.me.role !== 'pawther') {
     el.innerHTML = `<div class="card">${empty('🐆', 'Only PAWTHER can enter this den.')}</div>`;
     return;
   }
   let tab = 'overview';
-  const tabs = [['overview', '📊 Overview'], ['moderate', '🚩 Moderation'], ['users', '🐾 Pets'], ['sitters', '🧑‍🍼 Sitters'], ['orders', '📦 Orders'], ['catalog', '🛍️ Catalog'], ['vets', '🩺 Vets'], ['school', '🎓 Videos']];
+  const tabs = [['overview', '📊 Overview'], ['moderate', '🚩 Moderation'], ['users', '🐾 Pets'], ['sitters', '🧑‍🍼 Sitters'], ['orders', '📦 Orders'], ['catalog', '🛍️ Catalog'], ['vets', '🩺 Vets'], ['school', '🎓 Videos'], ['health', '⚙️ Health']];
   const render = async () => {
     const data = await api('/api/pawther/overview');
     const s = data.stats;
     const panels = {
       overview: `<div class="kpis">${[['Real pets', s.pets], ['Sample pets', s.samplePets], ['Posts', s.posts], ['Test orders', s.orders], ['Test sales', money(s.revenue)], ['Open reports', s.openReports], ['Pending sitters', s.pendingSitters], ['Pets missing', s.lostPets]].map(([k, v]) => `<div class="kpi"><b>${esc(v)}</b><span class="small muted">${k}</span></div>`).join('')}</div>`,
+      health: healthPanel(data),
       moderate: `<section class="card stack"><h2>Reports</h2>${data.reports.length ? data.reports.map((r) => `<div class="vault-row"><div class="grow"><b>${esc(r.author)}</b><div class="small">${esc(r.text)}</div><div class="small muted">${esc(r.reason)}</div></div><button class="btn sm red" data-a="report" data-id="${esc(r.id)}" data-action="hide">Hide post</button><button class="btn sm" data-a="report" data-id="${esc(r.id)}" data-action="dismiss">Dismiss</button></div>`).join('') : empty('✨', 'No open reports.')}</section>`,
       users: `<section class="card table-wrap"><table><thead><tr><th>Pet</th><th>Owner</th><th>Email</th><th>Status</th><th></th></tr></thead><tbody>${data.users.map((u) => `<tr><td>${esc(u.emoji)} <a href="#/pawfile/${esc(u.id)}">${esc(u.name)}</a></td><td>${esc(u.owner)}</td><td>${esc(u.email || '-')}</td><td>${u.banned ? '<span class="chip bad">Suspended</span>' : u.demo ? '<span class="chip sample">Sample</span>' : '<span class="chip good">Active</span>'}</td><td><button class="btn sm" data-a="ban" data-id="${esc(u.id)}">${u.banned ? 'Restore' : 'Suspend'}</button></td></tr>`).join('')}</tbody></table></section>`,
       sitters: `<section class="card stack"><h2>Applications</h2>${data.pending.length ? data.pending.map((c) => `<div class="vault-row"><div class="grow"><b>${esc(c.name)}</b> · ${esc(c.city)} · ${money(c.rate)}<div class="small">${esc(c.bio)}</div><div class="small muted">${esc(c.services.join(', '))} · ${esc(c.contact)}</div></div><button class="btn sm mint" data-a="sitter" data-id="${esc(c.id)}" data-ok="1">Approve</button><button class="btn sm" data-a="sitter" data-id="${esc(c.id)}">Reject</button></div>`).join('') : empty('🧑‍🍼', 'No pending applications.')}</section><section class="card stack"><h2>Hire requests</h2>${data.bookings.length ? data.bookings.map((b) => `<div class="vault-row"><div class="grow"><b>${esc(b.caretakerName)}</b><div class="small muted">${esc(b.service)} · ${esc(b.date)} · ${esc(b.contact)}</div></div><span class="chip">${esc(b.status)}</span></div>`).join('') : '<p class="muted small">No requests yet.</p>'}</section>`,
@@ -169,6 +169,7 @@ export async function pawther(el) {
     async report(button) { await api(`/api/pawther/reports/${button.dataset.id}`, { method: 'POST', body: { action: button.dataset.action } }); toast('Report resolved.'); await render(); },
     async ban(button) { const { banned } = await api(`/api/pawther/users/${button.dataset.id}/ban`, { method: 'POST' }); toast(banned ? 'Pawfile suspended.' : 'Pawfile restored.'); await render(); },
     async sitter(button) { await api(`/api/pawther/caretakers/${button.dataset.id}`, { method: 'POST', body: { approve: Boolean(button.dataset.ok) } }); toast('Application updated.'); await render(); },
+    async backup() { await api('/api/pawther/backup', { method: 'POST' }); toast('Backup saved.'); await render(); },
     async delProduct(button) { if (!confirm('Remove this product?')) return; await api(`/api/pawther/products/${button.dataset.id}`, { method: 'DELETE' }); await render(); },
     async delVet(button) { if (!confirm('Remove this vet?')) return; await api(`/api/pawther/vets/${button.dataset.id}`, { method: 'DELETE' }); await render(); },
   });

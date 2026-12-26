@@ -1,8 +1,8 @@
 // Paw School, Pawramedic, Pet Care Unit, Health Vault and Pawsitters.
-import { $, $$, actions, api, empty, esc, forms, loading, locate, modal, money, pageHead, reward, state, toast } from './core.js';
+import { $, $$, actions, api, debounce, empty, esc, forms, loading, locate, modal, money, onSubmit, pageHead, reward, state, toast } from './core.js';
 
 export async function school(el) {
-  el.innerHTML = loading('Opening Paw School…');
+  el.innerHTML = loading('Opening Paw School…', 'rows');
   const { lessons } = await api('/api/lessons');
   const playlists = ['All', ...new Set(lessons.map((l) => l.playlist))];
   let filter = 'All';
@@ -175,7 +175,7 @@ export function pawramedic(el) {
 }
 
 export async function unit(el) {
-  el.innerHTML = loading('Opening Pet Care Unit…');
+  el.innerHTML = loading('Opening Pet Care Unit…', 'rows');
   const [{ vets }, { consults }] = await Promise.all([api('/api/vets'), api('/api/consults')]);
   const now = new Date(Date.now() + 3_600_000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   el.innerHTML = `${pageHead('🩺 Pet Care Unit', 'Private video calls between you and a vet, right in your browser.', '<button class="btn lime" data-a="instant">🎥 Start a video room</button>')}
@@ -189,14 +189,11 @@ export async function unit(el) {
     async instant() { const { code } = await api('/api/rooms', { method: 'POST', body: {} }); location.hash = `#/call/${code}`; },
     book(button) {
       modal(`Book ${esc(button.dataset.name)}`, `<form class="stack" id="bookForm"><label class="field">Date and time<input type="datetime-local" name="when" min="${now}" required></label><label class="field">What's going on?<textarea name="reason" maxlength="240" required></textarea></label><button class="btn pink block" type="submit">Book and create room</button></form>`, (dialog, close) => {
-        $('#bookForm', dialog).addEventListener('submit', async (event) => {
-          event.preventDefault();
-          try {
-            await api('/api/consults', { method: 'POST', body: { vetId: button.dataset.id, ...Object.fromEntries(new FormData(event.target)) } });
-            close();
-            toast('Consult booked. Your room is ready.');
-            await unitRefresh(el);
-          } catch (error) { toast(error.message, 'bad'); }
+        onSubmit($('#bookForm', dialog), async (data, once) => {
+          await api('/api/consults', { method: 'POST', once, body: { vetId: button.dataset.id, ...Object.fromEntries(data) } });
+          close();
+          toast('Consult booked. Your room is ready.');
+          await unitRefresh(el);
         });
       });
     },
@@ -368,7 +365,7 @@ export async function vault(el) {
 }
 
 export async function sitters(el) {
-  el.innerHTML = loading('Finding Pawsitters…');
+  el.innerHTML = loading('Finding Pawsitters…', 'grid');
   const [{ caretakers }, { bookings }] = await Promise.all([api('/api/caretakers'), api('/api/bookings')]);
   const services = ['All', ...new Set(caretakers.flatMap((c) => c.services))];
   let filter = 'All';
@@ -385,7 +382,8 @@ export async function sitters(el) {
       <div class="grid wide" id="sitterList"></div>
       <section class="card stack"><h2>Your Requests</h2><div class="stack" id="myBookings">${bookings.length ? bookings.map(bookingRow).join('') : '<p class="muted small">No requests yet.</p>'}</div></section>
     </div>`;
-  $('#citySearch', el).addEventListener('input', (event) => { city = event.target.value.trim().toLowerCase(); renderList(); });
+  const filterCity = debounce((value) => { city = value; renderList(); }, 150);
+  $('#citySearch', el).addEventListener('input', (event) => filterCity(event.target.value.trim().toLowerCase()));
   actions(el, {
     service(button) {
       filter = button.dataset.s;
@@ -396,29 +394,22 @@ export async function sitters(el) {
       const sitter = caretakers.find((c) => c.id === button.dataset.id);
       modal(`Hire ${esc(sitter.name)}`, `<form class="stack" id="hireForm">${sitter.sample ? '<div class="notice"><span>⚠️</span><span>This is a sample listing, so this creates a test request only.</span></div>' : sitter.contact ? `<div class="notice info"><span>📞</span><span>Caretaker contact: ${esc(sitter.contact)}</span></div>` : ''}
         <label class="field">Service<select name="service">${sitter.services.map((s) => `<option>${esc(s)}</option>`).join('')}</select></label><label class="field">Date<input type="date" name="date" min="${today}" required></label><label class="field">Your phone or email<input name="contact" required maxlength="80"></label><label class="field">Notes about your pet<textarea name="notes" maxlength="240"></textarea></label><button class="btn pink block" type="submit">Send request</button></form>`, (dialog, close) => {
-        $('#hireForm', dialog).addEventListener('submit', async (event) => {
-          event.preventDefault();
-          try {
-            const { booking } = await api(`/api/caretakers/${sitter.id}/book`, { method: 'POST', body: Object.fromEntries(new FormData(event.target)) });
-            close();
-            toast('Request saved.');
-            const box = $('#myBookings', el);
-            if (!box.querySelector('.vault-row')) box.innerHTML = '';
-            box.insertAdjacentHTML('afterbegin', bookingRow(booking));
-          } catch (error) { toast(error.message, 'bad'); }
+        onSubmit($('#hireForm', dialog), async (data, once) => {
+          const { booking } = await api(`/api/caretakers/${sitter.id}/book`, { method: 'POST', once, body: Object.fromEntries(data) });
+          close();
+          toast('Request saved.');
+          const box = $('#myBookings', el);
+          if (!box.querySelector('.vault-row')) box.innerHTML = '';
+          box.insertAdjacentHTML('afterbegin', bookingRow(booking));
         });
       });
     },
     apply() {
       modal('Become a Pawsitter', `<form class="stack" id="applyForm"><div class="form-grid"><label class="field">Display name<input name="name" required maxlength="60"></label><label class="field">City<input name="city" required maxlength="40"></label><label class="field">Rate per visit<input type="number" name="rate" min="50" max="20000" required></label><label class="field">Public contact<input name="contact" required maxlength="80" placeholder="Shown to pet owners"></label><label class="field full">About you<textarea name="bio" required maxlength="240"></textarea></label></div><fieldset class="row" style="border:0;padding:0;margin:0"><legend class="small" style="font-weight:900">Services</legend>${['Walking', 'Day care', 'Home visits', 'Boarding', 'Overnight', 'Training'].map((s) => `<label class="row small" style="gap:4px"><input type="checkbox" name="services" value="${s}">${s}</label>`).join('')}</fieldset><button class="btn lime block" type="submit">Send to PAWTHER</button></form>`, (dialog, close) => {
-        $('#applyForm', dialog).addEventListener('submit', async (event) => {
-          event.preventDefault();
-          const data = new FormData(event.target);
-          try {
-            await api('/api/caretakers/apply', { method: 'POST', body: { ...Object.fromEntries(data), services: data.getAll('services') } });
-            close();
-            toast('Application sent to PAWTHER.');
-          } catch (error) { toast(error.message, 'bad'); }
+        onSubmit($('#applyForm', dialog), async (data) => {
+          await api('/api/caretakers/apply', { method: 'POST', body: { ...Object.fromEntries(data), services: data.getAll('services') } });
+          close();
+          toast('Application sent to PAWTHER.');
         });
       });
     },

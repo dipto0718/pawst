@@ -158,6 +158,7 @@ async function route() {
   });
   const holder = $('#view');
   const el = document.createElement('div');
+  el.className = 'view-in';
   holder.replaceChildren(el);
   scrollTo(0, 0);
   document.title = `${({ feed: 'Dreamfeed', pawfile: 'Pawfile', sniff: 'Sniff Match', translator: 'Bark Translator', quests: 'Quests', emergency: 'Pawramedic', unit: 'Pet Care Unit', vault: 'Health Vault', school: 'Paw School', sitters: 'Pawsitters', shop: 'Treat Bazaar', angels: 'Paw Angels', sos: 'Lost Paw SOS', pawther: 'PAWTHER', call: 'Consult Room' })[name] || 'Dreamfeed'} · PAWST`;

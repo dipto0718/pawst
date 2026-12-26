@@ -14,8 +14,10 @@ export const money = (n) => `${state.config.currency}${Number(n).toLocaleString(
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
-export async function api(path, { method = 'GET', body } = {}) {
+// "once" is a key that lets the server spot a repeated request and return the first result.
+export async function api(path, { method = 'GET', body, once } = {}) {
   const headers = {};
+  if (once) headers['Idempotency-Key'] = once;
   if (method !== 'GET') headers['X-Pawst'] = '1';
   if (body) headers['Content-Type'] = 'application/json';
   let response;
@@ -35,6 +37,13 @@ export async function api(path, { method = 'GET', body } = {}) {
     throw error;
   }
   return data;
+}
+
+export const onceKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+export function debounce(run, wait = 250) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => run(...args), wait); };
 }
 
 export function toast(message, tone = '') {
@@ -88,7 +97,15 @@ export function ago(timestamp) {
 }
 
 export const pageHead = (title, subtitle, extra = '') => `<header class="page-head"><div><h1>${title}</h1>${subtitle ? `<p>${subtitle}</p>` : ''}</div>${extra}</header>`;
-export const loading = (label = 'Sniffing around…') => `<div class="skeleton">${esc(label)}</div>`;
+// Loading placeholders. Shapes: post, grid and rows, matching the content that replaces them.
+const bone = {
+  post: '<div class="card bone"><div class="bone-head"><i class="bone-dot"></i><i class="bone-line"></i></div><i class="bone-art"></i><i class="bone-line"></i></div>',
+  grid: '<div class="card bone"><i class="bone-art"></i><i class="bone-line"></i><i class="bone-line short"></i></div>',
+  rows: '<div class="card bone"><i class="bone-line"></i><i class="bone-line short"></i></div>',
+};
+export const loading = (label = 'Sniffing around…', shape = '') => (shape
+  ? `<div class="bones ${shape === 'grid' ? 'grid' : 'stack-lg'}" role="status"><span class="sr">${esc(label)}</span>${bone[shape].repeat(shape === 'grid' ? 6 : 3)}</div>`
+  : `<div class="skeleton" role="status">${esc(label)}</div>`);
 export const empty = (emoji, message) => `<div class="empty"><span>${emoji}</span>${esc(message)}</div>`;
 
 // Delegated click actions. Each view gets a fresh root, so listeners never pile up.
@@ -113,6 +130,17 @@ export function forms(root, map) {
     const button = form.querySelector('[type=submit]');
     if (button) button.disabled = true;
     try { await map[form.dataset.f](Object.fromEntries(new FormData(form)), form); } catch (error) { toast(error.message, 'bad'); } finally { if (button) button.disabled = false; }
+  });
+}
+
+// For forms inside dialogs: blocks a second click while saving, and marks every try as the same request.
+export function onSubmit(form, handler, once = onceKey()) {
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]');
+    if (button?.disabled) return;
+    if (button) button.disabled = true;
+    try { await handler(new FormData(form), once); } catch (error) { toast(error.message, 'bad'); } finally { if (button) button.disabled = false; }
   });
 }
 
@@ -152,7 +180,9 @@ export function resizeImage(file, maxSide = 1400) {
       canvas.height = Math.round(image.height * scale);
       canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(url);
-      resolve(canvas.toDataURL('image/jpeg', 0.84));
+      const webp = canvas.toDataURL('image/webp', 0.82);
+      // Browsers that cannot write WebP return a PNG instead, so use JPEG there.
+      resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.84));
     };
     image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that photo.')); };
     image.src = url;
